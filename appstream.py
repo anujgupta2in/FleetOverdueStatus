@@ -66,11 +66,12 @@ with col_kpi4:
 
 st.markdown("---")
 
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "Trend Over Time",
     "Fleet-Level Analysis",
     "Top Vessels",
     "Vessel Deep Dive",
+    "Date Comparison",
 ])
 
 with tab1:
@@ -309,3 +310,119 @@ with tab4:
         df_display = df_selected[["Date", "Fleet", "Vessel Name", "Non Critical Jobs Overdue", "Critical Jobs Overdue"]].sort_values(["Vessel Name", "Date"]).reset_index(drop=True).copy()
         df_display["Date"] = df_display["Date"].dt.strftime("%Y-%m-%d")
         st.dataframe(df_display, use_container_width=True)
+
+with tab5:
+    st.subheader("Compare Overdue Jobs Between Two Dates")
+    
+    date_options = sorted(df_overdue["Date"].unique())
+    if len(date_options) < 2:
+        st.info("At least two snapshot dates are required for comparison.")
+    else:
+        col1, col2 = st.columns(2)
+        with col1:
+            date1 = st.selectbox("Select First Date (Baseline)", date_options, index=0, format_func=lambda x: pd.Timestamp(x).strftime("%d-%b-%Y"))
+        with col2:
+            date2 = st.selectbox("Select Second Date (Comparison)", date_options, index=len(date_options)-1, format_func=lambda x: pd.Timestamp(x).strftime("%d-%b-%Y"))
+        
+        df1 = df_overdue[df_overdue["Date"] == date1]
+        df2 = df_overdue[df_overdue["Date"] == date2]
+        
+        # Total Level
+        st.markdown("### 1. Total Level Comparison")
+        t1_nc = int(df1["Non Critical Jobs Overdue"].sum())
+        t1_c = int(df1["Critical Jobs Overdue"].sum())
+        t2_nc = int(df2["Non Critical Jobs Overdue"].sum())
+        t2_c = int(df2["Critical Jobs Overdue"].sum())
+        
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Non-Critical (Baseline)", f"{t1_nc:,}")
+        c2.metric("Non-Critical (Comparison)", f"{t2_nc:,}", f"{t2_nc - t1_nc:,}", delta_color="inverse")
+        c3.metric("Critical (Baseline)", f"{t1_c:,}")
+        c4.metric("Critical (Comparison)", f"{t2_c:,}", f"{t2_c - t1_c:,}", delta_color="inverse")
+        
+        # Fleet Level
+        st.markdown("### 2. Fleet Level Comparison")
+        f1 = df1.groupby("Fleet")[["Non Critical Jobs Overdue", "Critical Jobs Overdue"]].sum()
+        f2 = df2.groupby("Fleet")[["Non Critical Jobs Overdue", "Critical Jobs Overdue"]].sum()
+        
+        fleet_diff = f2.subtract(f1, fill_value=0).reset_index()
+        fleet_diff.columns = ["Fleet", "Non-Critical Change", "Critical Change"]
+        
+        # Calculate percentage changes
+        def get_pct_change(current, previous):
+            if previous == 0:
+                return 100 if current > 0 else 0
+            return (current - previous) / previous * 100
+
+        fleet_stats = []
+        for fleet in set(f1.index) | set(f2.index):
+            prev_nc = f1.loc[fleet, "Non Critical Jobs Overdue"] if fleet in f1.index else 0
+            curr_nc = f2.loc[fleet, "Non Critical Jobs Overdue"] if fleet in f2.index else 0
+            prev_c = f1.loc[fleet, "Critical Jobs Overdue"] if fleet in f1.index else 0
+            curr_c = f2.loc[fleet, "Critical Jobs Overdue"] if fleet in f2.index else 0
+            
+            # Handle potential Series if duplicate index exists (though groupby should prevent this)
+            prev_nc = prev_nc.iloc[0] if isinstance(prev_nc, pd.Series) else prev_nc
+            curr_nc = curr_nc.iloc[0] if isinstance(curr_nc, pd.Series) else curr_nc
+            prev_c = prev_c.iloc[0] if isinstance(prev_c, pd.Series) else prev_c
+            curr_c = curr_c.iloc[0] if isinstance(curr_c, pd.Series) else curr_c
+            
+            fleet_stats.append({
+                "Fleet": fleet,
+                f"Non-Critical ({pd.Timestamp(date1).strftime('%d-%b')})": int(prev_nc),
+                f"Non-Critical ({pd.Timestamp(date2).strftime('%d-%b')})": int(curr_nc),
+                "NC Change": int(curr_nc - prev_nc),
+                f"Critical ({pd.Timestamp(date1).strftime('%d-%b')})": int(prev_c),
+                f"Critical ({pd.Timestamp(date2).strftime('%d-%b')})": int(curr_c),
+                "Critical Change": int(curr_c - prev_c),
+            })
+            
+        fleet_df = pd.DataFrame(fleet_stats).sort_values(f"Critical ({pd.Timestamp(date2).strftime('%d-%b')})", ascending=False)
+        
+        st.dataframe(
+            fleet_df.style.map(lambda v: "color: red" if v > 0 else "color: green" if v < 0 else "", 
+                               subset=["NC Change", "Critical Change"]),
+            use_container_width=True
+        )
+        
+        # Vessel Level
+        st.markdown("### 3. Vessel Level Comparison")
+        v_fleet = st.selectbox("Filter Vessels by Fleet", ["All"] + sorted(df_overdue["Fleet"].unique().tolist()))
+        
+        v1 = df1.groupby("Vessel Name")[["Non Critical Jobs Overdue", "Critical Jobs Overdue"]].sum()
+        v2 = df2.groupby("Vessel Name")[["Non Critical Jobs Overdue", "Critical Jobs Overdue"]].sum()
+        
+        if v_fleet != "All":
+            v_list = df_overdue[df_overdue["Fleet"] == v_fleet]["Vessel Name"].unique()
+            v1 = v1[v1.index.isin(v_list)]
+            v2 = v2[v2.index.isin(v_list)]
+            
+        vessel_stats = []
+        for vessel in set(v1.index) | set(v2.index):
+            prev_nc = v1.loc[vessel, "Non Critical Jobs Overdue"] if vessel in v1.index else 0
+            curr_nc = v2.loc[vessel, "Non Critical Jobs Overdue"] if vessel in v2.index else 0
+            prev_c = v1.loc[vessel, "Critical Jobs Overdue"] if vessel in v1.index else 0
+            curr_c = v2.loc[vessel, "Critical Jobs Overdue"] if vessel in v2.index else 0
+            
+            prev_nc = prev_nc.iloc[0] if isinstance(prev_nc, pd.Series) else prev_nc
+            curr_nc = curr_nc.iloc[0] if isinstance(curr_nc, pd.Series) else curr_nc
+            prev_c = prev_c.iloc[0] if isinstance(prev_c, pd.Series) else prev_c
+            curr_c = curr_c.iloc[0] if isinstance(curr_c, pd.Series) else curr_c
+            
+            vessel_stats.append({
+                "Vessel Name": vessel,
+                f"Non-Critical ({pd.Timestamp(date1).strftime('%d-%b')})": int(prev_nc),
+                f"Non-Critical ({pd.Timestamp(date2).strftime('%d-%b')})": int(curr_nc),
+                "NC Change": int(curr_nc - prev_nc),
+                f"Critical ({pd.Timestamp(date1).strftime('%d-%b')})": int(prev_c),
+                f"Critical ({pd.Timestamp(date2).strftime('%d-%b')})": int(curr_c),
+                "Critical Change": int(curr_c - prev_c),
+            })
+            
+        vessel_df = pd.DataFrame(vessel_stats).sort_values(f"Critical ({pd.Timestamp(date2).strftime('%d-%b')})", ascending=False)
+        
+        st.dataframe(
+            vessel_df.style.map(lambda v: "color: red" if v > 0 else "color: green" if v < 0 else "", 
+                               subset=["NC Change", "Critical Change"]),
+            use_container_width=True
+        )
